@@ -1,0 +1,117 @@
+x-app-env: &app-env
+  ENVIRONMENT: ${ENVIRONMENT:-production}
+  DEBUG: ${DEBUG:-false}
+  SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+  ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@smartshop.local}
+  ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}
+  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-smartshop}:${POSTGRES_PASSWORD:-smartshop}@db:5432/${POSTGRES_DB:-smartshop}
+  REDIS_URL: redis://redis:6379/0
+  REDIS_ENABLED: "true"
+  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
+  ABA_ENABLED: ${ABA_ENABLED:-false}
+  ABA_ENV: ${ABA_ENV:-sandbox}
+  ABA_MERCHANT_ID: ${ABA_MERCHANT_ID:-}
+  ABA_API_KEY: ${ABA_API_KEY:-}
+  ABA_BASE_URL: ${ABA_BASE_URL:-https://checkout-sandbox.payway.com.kh}
+  ABA_PAYMENT_OPTION: ${ABA_PAYMENT_OPTION:-abapay_khqr}
+  ABA_QR_LIFETIME_MINUTES: ${ABA_QR_LIFETIME_MINUTES:-15}
+  ABA_RETURN_URL: ${ABA_RETURN_URL:-http://localhost/api/webhooks/aba/return}
+  ABA_CONTINUE_URL: ${ABA_CONTINUE_URL:-http://localhost/api/webhooks/aba/return}
+  ABA_WEBHOOK_URL: ${ABA_WEBHOOK_URL:-http://localhost/api/webhooks/aba/payway}
+  ABA_POLL_INTERVAL: ${ABA_POLL_INTERVAL:-10}
+  UPLOAD_DIR: /app/uploads
+  MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-5}
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-smartshop}
+      POSTGRES_USER: ${POSTGRES_USER:-smartshop}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-smartshop}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-smartshop} -d ${POSTGRES_DB:-smartshop}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      <<: *app-env
+      BOT_ENABLED: "false"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - uploads:/app/uploads
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["python", "-m", "bot.main"]
+    env_file:
+      - .env
+    environment:
+      <<: *app-env
+      BOT_ENABLED: "true"
+      RUN_MIGRATIONS: "false"
+      SEED_DB: "false"
+    depends_on:
+      api:
+        condition: service_healthy
+    volumes:
+      - uploads:/app/uploads
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./docker/certs:/etc/nginx/certs:ro
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  redisdata:
+  uploads:
